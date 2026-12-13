@@ -1,1 +1,416 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>SQLGuard</title><style>body{background:#101827;color:#e5edf7;font:16px system-ui;margin:0}main{max-width:1100px;margin:auto;padding:40px}small{color:#91a7bd}h1{font-size:38px;margin-bottom:4px}article{background:#1b293b;border:1px solid #34465c;border-radius:12px;padding:20px;margin:14px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#b6c9dc}strong{color:#80d5c5}</style><main><small>DATABASE RELIABILITY / OPERATIONS</small><h1>SQLGuard</h1><p>Engine servicing · Read-only execution monitor</p><h2>Execution history</h2><section id="runs" aria-live="polite">Loading…</section></main><script>async function refresh(){const root=document.getElementById('runs');try{const r=await fetch('/api/runs');if(!r.ok)throw Error('HTTP '+r.status);const data=await r.json();root.replaceChildren();if(!data.length)root.textContent='No executions yet. Run the PowerShell agent.';for(const item of data){const a=document.createElement('article'),s=document.createElement('strong'),p=document.createElement('p'),d=document.createElement('pre');s.textContent=item.state;p.textContent=item.utc+' · '+item.id;d.textContent=JSON.stringify(item.detail,null,2);a.append(s,p,d);root.append(a)}}catch(e){root.textContent='Monitor unavailable: '+e.message}}refresh();setInterval(refresh,5000)</script></html>
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SQLGuard | Operations</title>
+<style>
+*{box-sizing:border-box}
+:root{
+    --bg:#090e17;
+    --panel:#111b29;
+    --border:#253247;
+    --text:#e5edf7;
+    --muted:#8b9bb0;
+    --green:#43d9a3;
+    --yellow:#f5bf55;
+    --red:#ff7777;
+}
+body{
+    margin:0;background:var(--bg);
+    color:var(--text);font:14px system-ui,sans-serif;
+}
+aside{
+    width:220px;position:fixed;inset:0 auto 0 0;
+    background:#0c1420;border-right:1px solid var(--border);
+    padding:28px 18px;
+}
+.logo{font-size:24px;font-weight:800;color:var(--green)}
+.subtitle{color:var(--muted);font-size:11px;margin:6px 0 35px}
+nav a{
+    display:block;padding:13px;color:var(--muted);
+    text-decoration:none;border-radius:7px;margin:5px 0;
+}
+nav a:hover{background:var(--panel);color:white}
+main{margin-left:220px;padding:32px;max-width:1700px}
+header{display:flex;justify-content:space-between;align-items:center}
+h1{font-size:30px;margin:0}
+h2{font-size:17px;margin:0 0 20px}
+p{color:var(--muted)}
+.cards{
+    display:grid;grid-template-columns:repeat(4,1fr);
+    gap:15px;margin:25px 0;
+}
+.card,.panel{
+    background:var(--panel);border:1px solid var(--border);
+    border-radius:10px;padding:22px;
+}
+.label{color:var(--muted);font-size:12px}
+.value{font-size:27px;font-weight:700;margin:12px 0 4px}
+.panel{margin-bottom:20px;overflow:auto}
+.columns{display:grid;grid-template-columns:1fr 1fr;gap:20px}
+.green{color:var(--green)}
+.yellow{color:var(--yellow)}
+.red{color:var(--red)}
+.muted{color:var(--muted)}
+table{width:100%;border-collapse:collapse;text-align:left}
+td,th{padding:13px 10px;border-bottom:1px solid var(--border)}
+th{font-size:11px;color:var(--muted);text-transform:uppercase}
+.badge{
+    display:inline-block;padding:7px 12px;
+    border:1px solid var(--border);border-radius:6px;
+    font-size:12px;
+}
+.step{
+    display:flex;align-items:center;justify-content:space-between;
+    padding:15px 0;border-bottom:1px solid var(--border);
+}
+.warning{
+    padding:14px;margin:10px 0;border-left:3px solid var(--yellow);
+    background:#242017;color:var(--yellow);overflow-wrap:anywhere;
+}
+button,select{
+    color:var(--text);background:var(--panel);
+    border:1px solid var(--border);padding:10px 15px;
+    border-radius:6px;cursor:pointer;
+}
+button:hover{border-color:var(--green)}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;color:var(--muted)}
+details{padding:12px 0;border-bottom:1px solid var(--border)}
+summary{cursor:pointer}
+#connection{font-size:12px}
+@media(max-width:1000px){
+    aside{display:none}main{margin:0;padding:20px}
+    .cards{grid-template-columns:repeat(2,1fr)}
+    .columns{grid-template-columns:1fr}
+}
+</style>
+</head>
+<body>
+
+<aside>
+    <div class="logo">SQLGuard</div>
+    <div class="subtitle">DATABASE RELIABILITY / OPERATIONS</div>
+    <nav>
+        <a href="#overview">Overview</a>
+        <a href="#pipeline">Patch pipeline</a>
+        <a href="#databases">Database health</a>
+        <a href="#services">SQL services</a>
+        <a href="#preflight">Safety checks</a>
+        <a href="#configuration">Configuration</a>
+        <a href="#history">Execution history</a>
+    </nav>
+    <p>Read-only monitoring console</p>
+</aside>
+
+<main id="overview">
+    <header>
+        <div>
+            <h1>Operations overview</h1>
+            <p>SQL Server servicing and patch readiness</p>
+        </div>
+        <div>
+            <span id="connection" class="muted">Connecting...</span>
+            <button onclick="refresh()">Refresh</button>
+        </div>
+    </header>
+
+    <div class="cards">
+        <div class="card">
+            <div class="label">TARGET INSTANCES</div>
+            <div class="value" id="instances">--</div>
+            <div class="muted" id="instanceName">Unknown</div>
+        </div>
+        <div class="card">
+            <div class="label">ONLINE DATABASES</div>
+            <div class="value green" id="dbCount">--</div>
+            <div class="muted">Last recorded baseline</div>
+        </div>
+        <div class="card">
+            <div class="label">CURRENT BUILD</div>
+            <div class="value" id="build" style="font-size:21px">--</div>
+            <div class="muted" id="edition">Unknown</div>
+        </div>
+        <div class="card">
+            <div class="label">EXECUTIONS</div>
+            <div class="value" id="runCount">--</div>
+            <div class="muted" id="runState">Unknown</div>
+        </div>
+    </div>
+
+    <div class="panel">
+        <h2>Selected execution</h2>
+        <select id="runSelect"></select>
+        <p id="timestamp"></p>
+        <span class="badge" id="status">Loading...</span>
+    </div>
+
+    <div class="columns">
+        <section class="panel" id="pipeline">
+            <h2>Patch execution pipeline</h2>
+            <div id="steps"></div>
+        </section>
+        <section class="panel" id="preflight">
+            <h2>Safety checks</h2>
+            <div id="warnings"></div>
+        </section>
+    </div>
+
+    <section class="panel" id="databases">
+        <h2>Database health</h2>
+        <table>
+            <thead><tr>
+                <th>Database</th><th>Status</th><th>Recovery</th>
+            </tr></thead>
+            <tbody id="databaseRows"></tbody>
+        </table>
+    </section>
+
+    <section class="panel" id="services">
+        <h2>Target SQL services</h2>
+        <table>
+            <thead><tr>
+                <th>Service</th><th>Status</th><th>Startup</th>
+            </tr></thead>
+            <tbody id="serviceRows"></tbody>
+        </table>
+    </section>
+
+    <section class="panel" id="configuration">
+        <h2>SQL Server configuration</h2>
+        <details>
+            <summary>View configuration snapshot</summary>
+            <table>
+                <thead><tr>
+                    <th>Setting</th><th>Value</th><th>In use</th>
+                </tr></thead>
+                <tbody id="configRows"></tbody>
+            </table>
+        </details>
+    </section>
+
+    <section class="panel">
+        <h2>Execution audit trail</h2>
+        <div id="audit"></div>
+    </section>
+
+    <section class="panel" id="history">
+        <h2>Execution history</h2>
+        <table>
+            <thead><tr>
+                <th>Timestamp</th><th>Result</th><th>Details</th>
+            </tr></thead>
+            <tbody id="historyRows"></tbody>
+        </table>
+    </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+
+function set(id,value){
+    $(id).textContent = value ?? "--";
+}
+
+function element(tag,text,cls){
+    const node = document.createElement(tag);
+    node.textContent = text ?? "";
+    if(cls) node.className = cls;
+    return node;
+}
+
+function stateColor(state){
+    if(/BLOCKED|WARNING|REQUIRED/.test(state)) return "yellow";
+    if(/ABORTED|FAILED/.test(state)) return "red";
+    if(/COMPLETED|COMPLETE|VERIFIED/.test(state)) return "green";
+    return "muted";
+}
+
+function table(id,rows){
+    const body = $(id);
+    body.replaceChildren();
+
+    if(!rows.length){
+        const tr = document.createElement("tr");
+        const td = element("td","No recorded data","muted");
+        td.colSpan = 3;
+        tr.append(td);
+        body.append(tr);
+        return;
+    }
+
+    for(const row of rows){
+        const tr = document.createElement("tr");
+        for(const value of row){
+            tr.append(element("td",value));
+        }
+        body.append(tr);
+    }
+}
+
+function formatDetail(value){
+    return typeof value === "string"
+        ? value : JSON.stringify(value,null,2);
+}
+
+async function request(path){
+    const response = await fetch(path,{cache:"no-store"});
+    if(!response.ok) throw Error("HTTP "+response.status);
+    return response.json();
+}
+
+function renderRun(run){
+    const report = run.report || {};
+    const events = run.events || [];
+    const baselines = run.baselines || [];
+    const inventory = baselines[0]?.inventory || {};
+    const databases = baselines.flatMap(b => b.databases || []);
+    const services = baselines.flatMap(b => b.services || []);
+    const config = baselines.flatMap(b => b.configuration || []);
+    const states = events.map(e => e.state);
+    const warnings = events.filter(e => e.state === "PREFLIGHT_WARNING");
+
+    set("instances",baselines.length || "--");
+    set("instanceName",inventory.instanceName);
+    set("dbCount",baselines.length
+        ? databases.filter(d => d.state_desc === "ONLINE").length
+          + "/" + databases.length
+        : "--");
+    set("build",inventory.build);
+    set("edition",inventory.edition);
+    set("runState",report.state);
+    set("status",report.state);
+    set("timestamp",report.utc);
+
+    $("status").className =
+        "badge " + stateColor(report.state || "");
+
+    table("databaseRows",databases.map(d => [
+        d.name,d.state_desc,d.recovery_model_desc
+    ]));
+
+    table("serviceRows",services.map(s => [
+        s.Name,s.Status,s.StartType
+    ]));
+
+    table("configRows",config.map(c => [
+        c.name,c.value,c.value_in_use
+    ]));
+
+    const steps = [
+        ["Discovery",states.includes("DISCOVERY")
+            ? "Started" : "Not recorded"],
+        ["Preflight",warnings.length
+            ? "Blocked"
+            : states.includes("DRY_RUN_COMPLETE")
+            ? "Passed" : "Not confirmed"],
+        ["Baseline",baselines.length
+            ? "Completed" : "Not recorded"],
+        ["Backup",states.includes("BACKUP_VERIFIED")
+            ? "Verification recorded" : "Not recorded"],
+        ["Patch package","See audit trail"],
+        ["Installation",states.includes("COMPLETED")
+            ? "Run completed" : "Not confirmed"],
+        ["Post-patch validation","See audit trail"]
+    ];
+
+    $("steps").replaceChildren();
+
+    for(const [name,status] of steps){
+        const row = element("div","","step");
+        row.append(
+            element("span",name),
+            element("span",status,
+                /Completed|Passed/.test(status) ? "green" :
+                status === "Blocked" ? "yellow" : "muted")
+        );
+        $("steps").append(row);
+    }
+
+    $("warnings").replaceChildren();
+
+    if(!warnings.length){
+        $("warnings").append(element(
+            "p","No preflight warnings recorded for this run."
+        ));
+    }
+
+    for(const warning of warnings){
+        $("warnings").append(element(
+            "div",
+            warning.detail?.issue || formatDetail(warning.detail),
+            "warning"
+        ));
+    }
+
+    $("audit").replaceChildren();
+
+    for(const event of events){
+        const details = document.createElement("details");
+        details.append(
+            element("summary",
+                event.state+" | "+event.utc,
+                stateColor(event.state)),
+            element("pre",formatDetail(event.detail))
+        );
+        $("audit").append(details);
+    }
+}
+
+let busy = false;
+
+async function refresh(){
+    if(busy) return;
+    busy = true;
+
+    try{
+        const overview = await request("/api/overview");
+        const history = overview.history || [];
+        const previous = $("runSelect").value;
+
+        set("runCount",overview.totalRuns);
+        $("runSelect").replaceChildren();
+
+        for(const run of history){
+            const option = element("option",
+                run.state+" | "+run.utc);
+            option.value = run.id;
+            $("runSelect").append(option);
+        }
+
+        if(history.some(r => r.id === previous)){
+            $("runSelect").value = previous;
+        }
+
+        table("historyRows",history.map(r => [
+            r.utc,r.state,formatDetail(r.detail)
+        ]));
+
+        const selected = $("runSelect").value;
+
+        if(selected){
+            const run = selected === overview.latest?.id
+                ? overview.latest
+                : await request("/api/runs/"+selected);
+
+            renderRun(run);
+        }
+
+        set("connection","Server connected");
+        $("connection").className = "green";
+
+    }catch(error){
+        set("connection","Disconnected: "+error.message);
+        $("connection").className = "red";
+    }finally{
+        busy = false;
+    }
+}
+
+$("runSelect").addEventListener("change",refresh);
+refresh();
+setInterval(refresh,5000);
+</script>
+</body>
+</html>
