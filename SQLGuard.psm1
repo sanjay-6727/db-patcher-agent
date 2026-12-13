@@ -10,7 +10,7 @@ function Audit($state,$detail) {
     $record=[ordered]@{utc=[DateTime]::UtcNow.ToString('o');state=$state;detail=$detail}
     $record | ConvertTo-Json -Depth 12 -Compress | Add-Content "$script:run/audit.jsonl" -Encoding UTF8
     $record | ConvertTo-Json -Depth 12 | Set-Content "$script:run/report.json" -Encoding UTF8
-    Write-Host "$state : $detail"
+    Write-Host "$state : $($detail | ConvertTo-Json -Depth 5 -Compress)"
 }
 function HostRun($node,[scriptblock]$code,[object[]]$arguments=@()) {
     if($node.hostName -in @('localhost','.',$env:COMPUTERNAME)){ & $code @arguments }
@@ -23,7 +23,7 @@ function Inventory($n) {
     if($r.physicalHost -ne $actual){throw 'SQL endpoint does not match physical host'}
     $r
 }
-function Preflight($n, [switch]$DiagnosticOnly) {
+function Preflight($n, [switch]$DiagnosticOnly, [switch]$BackupOnly) {
 
     $issues = @(HostRun $n {
         param($min, $patch, $backup)
@@ -122,6 +122,24 @@ function Preflight($n, [switch]$DiagnosticOnly) {
     }
     catch {
         $issues += "Database check failed: $($_.Exception.Message)"
+    }
+
+    if ($BackupOnly) {
+        $blockingIssues = @()
+
+        foreach ($issue in $issues) {
+            if ($issue -match '^Pending (reboot|file operation):') {
+                Audit 'BACKUP_ADVISORY' @{
+                    node = $n.id
+                    issue = $issue
+                }
+            }
+            else {
+                $blockingIssues += $issue
+            }
+        }
+
+        $issues = @($blockingIssues)
     }
 
     if ($issues.Count -gt 0) {
@@ -320,7 +338,7 @@ $script:c=Get-Content -LiteralPath $Config -Raw | ConvertFrom-Json
             if($i.fci -eq 1){throw 'FCI detected: manual runbook required'}
             if($script:c.topology -eq 'standalone' -and $i.hadr -eq 1){throw 'HADR enabled: standalone blocked'}
             if([version]$i.build -gt [version]$script:c.targetBuild -or ([version]$i.build).Major -ne ([version]$script:c.targetBuild).Major){throw 'Downgrade or major upgrade blocked'}
-            Preflight $n -DiagnosticOnly:(!$Live);Baseline $n $i
+            Preflight $n -DiagnosticOnly:(!$Live) -BackupOnly:($Mode -eq "Backup");Baseline $n $i
         }
         if($script:c.topology -eq 'ag'){
             $primary=@($nodes | Where-Object { (Query $_ "SELECT sys.fn_hadr_is_primary_replica($(Literal $script:c.agProbeDatabase)) AS p").p -eq 1 })
@@ -429,6 +447,8 @@ $script:c=Get-Content -LiteralPath $Config -Raw | ConvertFrom-Json
     }catch{if($script:mutated){Audit 'RECOVERY_REQUIRED' $_.Exception.Message}else{Audit 'ABORTED' $_.Exception.Message};throw}finally{$lock.Dispose()}
 }
 Export-ModuleMember -Function Invoke-SQLGuard
+
+
 
 
 

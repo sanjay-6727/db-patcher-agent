@@ -116,6 +116,46 @@ summary{cursor:pointer}
         </div>
     </header>
 
+<section class="panel" style="margin-top:25px">
+    <h2>Execution controller</h2>
+    <p>Run approved SQL Server maintenance operations.</p>
+
+    <div style="display:flex;gap:10px;flex-wrap:wrap">
+        <button id="diagnosticsButton"
+            onclick="executeMode('Diagnostics')">
+            Run Diagnostics
+        </button>
+
+        <button id="validateButton"
+            onclick="executeMode('Validate')">
+            Validate Instance
+        </button>
+
+        <button disabled style="opacity:.4">
+            Backup Only
+        </button>
+
+        <button disabled style="opacity:.4">
+            Install Patch
+        </button>
+    </div>
+
+    <p>
+        Process status:
+        <strong id="executionStatus">IDLE</strong>
+    </p>
+
+    <pre id="executionOutput"
+        style="background:#080d15;
+        color:#80d5c5;
+        padding:20px;
+        border-radius:8px;
+        min-height:180px;
+        max-height:400px;
+        overflow:auto">Waiting for execution...</pre>
+</section>
+
+
     <div class="cards">
         <div class="card">
             <div class="label">TARGET INSTANCES</div>
@@ -411,6 +451,79 @@ async function refresh(){
 $("runSelect").addEventListener("change",refresh);
 refresh();
 setInterval(refresh,5000);
+
+async function executeMode(mode) {
+    if (mode === "Validate" &&
+        !confirm("Validation may run resource-intensive DBCC checks. Continue?")) {
+        return;
+    }
+
+    try {
+        const session = await request("/api/session");
+
+        const response = await fetch("/api/execution/start", {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                "X-SQLGuard-Token": session.token
+            },
+            body: JSON.stringify({mode})
+        });
+
+        const result = await response.json();
+
+        if (!response.ok) {
+            throw Error(result.error || "Execution failed");
+        }
+
+        await pollExecution();
+
+    } catch (error) {
+        alert(error.message);
+    }
+}
+
+let previousStatus = "IDLE";
+
+async function pollExecution() {
+    try {
+        const job = await request("/api/execution/status");
+
+        const running = job.status === "RUNNING";
+
+        $("executionStatus").textContent = job.status;
+
+        $("executionStatus").className =
+            running ? "yellow" :
+            job.status === "FAILED" ? "red" : "muted";
+
+        $("diagnosticsButton").disabled = running;
+        $("validateButton").disabled = running;
+
+        const output = $("executionOutput");
+
+        output.textContent = job.output.length
+            ? job.output.join("\n")
+            : "Waiting for execution...";
+
+        if (running) {
+            output.scrollTop = output.scrollHeight;
+        }
+
+        if (previousStatus === "RUNNING" && !running) {
+            refresh();
+        }
+
+        previousStatus = job.status;
+
+    } catch (error) {
+        $("executionStatus").textContent = "Disconnected";
+    }
+}
+
+pollExecution();
+setInterval(pollExecution, 1000);
+
 </script>
 </body>
 </html>

@@ -1,6 +1,9 @@
 
 """SQLGuard Operations Dashboard - Read-only monitoring API."""
+import secrets
+from controller import start_job, get_status
 
+TOKEN = secrets.token_urlsafe(32)
 import json
 import uuid
 from pathlib import Path
@@ -97,10 +100,68 @@ class Handler(BaseHTTPRequestHandler):
             json.dumps(data).encode("utf-8"),
             "application/json; charset=utf-8",
             status
-        )
+        )     
+    def do_POST(self):
+        path = urlsplit(self.path).path
 
+        if path != "/api/execution/start":
+            self.send_json({"error": "Not found"}, 404)
+            return
+
+        if (
+            self.headers.get("Host") != "127.0.0.1:8765"
+            or self.headers.get("Origin") != "http://127.0.0.1:8765"
+            or not secrets.compare_digest(
+                self.headers.get("X-SQLGuard-Token", ""),
+                TOKEN
+            )
+        ):
+            self.send_json({"error": "Unauthorized request"}, 403)
+            return
+
+        if self.headers.get_content_type() != "application/json":
+            self.send_json({"error": "JSON required"}, 415)
+            return
+
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+
+            if not 0 < length <= 4096:
+                self.send_json({"error": "Invalid request size"}, 400)
+                return
+
+            data = json.loads(self.rfile.read(length))
+
+            if not isinstance(data, dict):
+                raise ValueError("Expected JSON object")
+
+            mode = data.get("mode")
+
+            if not isinstance(mode, str):
+                raise ValueError("Invalid mode")
+
+        except (ValueError, TypeError):
+            self.send_json({"error": "Invalid request"}, 400)
+            return
+
+        result, status = start_job(mode)
+        self.send_json(result, status)
+
+
+    
     def do_GET(self):
         path = urlsplit(self.path).path
+        if path == "/api/execution/status":
+            self.send_json(get_status())
+            return
+
+        if path == "/api/session":
+            if self.headers.get("Host") != "127.0.0.1:8765":
+                self.send_json({"error": "Invalid host"}, 403)
+                return
+
+            self.send_json({"token": TOKEN})
+            return
 
         if path == "/":
             self.respond(
