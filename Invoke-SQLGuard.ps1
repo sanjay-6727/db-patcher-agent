@@ -4,7 +4,9 @@
 param(
     [string]$Config="$PSScriptRoot/config.json",
     [switch]$Live,
-    [string]$Approval
+    [string]$Approval,
+    [ValidateSet("Diagnostics","Backup","Validate","Patch")]
+    [string]$Mode="Diagnostics"
 )
 
 $ErrorActionPreference = 'Stop'
@@ -25,4 +27,5 @@ Import-Module "$PSScriptRoot/SQLGuard.psm1" -Force
 
 Write-Host "[SQLGuard] Dependencies loaded." -ForegroundColor Green
 
-Invoke-SQLGuard -Config $Config -Live:$Live -Approval $Approval
+Invoke-SQLGuard -Config $Config -Live:$Live -Approval $Approval -Mode $Mode
+

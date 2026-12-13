@@ -1,7 +1,7 @@
 ﻿Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
-function Query($node,$sql) {
-    SqlServer\Invoke-Sqlcmd -ServerInstance $node.endpoint -Database master -Query $sql -QueryTimeout 30 -AbortOnError -ErrorAction Stop -TrustServerCertificate:$script:c.trustServerCertificate
+function Query($node,$sql,[int]$Timeout=30) {
+    SqlServer\Invoke-Sqlcmd -ServerInstance $node.endpoint -Database master -Query $sql -ConnectionTimeout 10 -QueryTimeout $Timeout -AbortOnError -ErrorAction Stop -TrustServerCertificate:$script:c.trustServerCertificate
 }
 function Literal([string]$s) { "N'"+$s.Replace("'","''")+"'" }
 function Ident([string]$s) { '['+$s.Replace(']',']]')+']' }
@@ -247,7 +247,7 @@ function Backup($n){
     foreach($db in $dbs){
         $path=$n.backupDirectory.TrimEnd('\')+'\'+[guid]::NewGuid().ToString()+'.bak'
         $id=Ident $db.name; $p=Literal $path
-        Query $n "BACKUP DATABASE $id TO DISK=$p WITH COPY_ONLY,CHECKSUM; RESTORE VERIFYONLY FROM DISK=$p WITH CHECKSUM;" | Out-Null
+        Query $n "BACKUP DATABASE $id TO DISK=$p WITH COPY_ONLY,CHECKSUM; RESTORE VERIFYONLY FROM DISK=$p WITH CHECKSUM;" -Timeout 7200 | Out-Null
         Audit 'BACKUP_VERIFIED' @{node=$n.id;database=$db.name;path=$path}
     }
 }
@@ -280,7 +280,7 @@ function Validate($n){
     $bad=Query $n "SELECT name FROM sys.databases WHERE state_desc<>'ONLINE' AND database_id<>2"
     if(@($bad | Where-Object {$_}).Count){throw 'Database not online'}
     Query $n 'SELECT 1 AS smoke' | Out-Null
-    if($script:c.checkDb){foreach($d in (Query $n "SELECT name FROM sys.databases WHERE database_id<>2 AND source_database_id IS NULL AND (replica_id IS NULL OR sys.fn_hadr_is_primary_replica(name)=1)")){ $id=Ident $d.name; Query $n "DBCC CHECKDB ($id) WITH NO_INFOMSGS, ALL_ERRORMSGS" | Out-Null }}
+    if($script:c.checkDb){foreach($d in (Query $n "SELECT name FROM sys.databases WHERE database_id<>2 AND source_database_id IS NULL AND (replica_id IS NULL OR sys.fn_hadr_is_primary_replica(name)=1)")){ $id=Ident $d.name; Query $n "DBCC CHECKDB ($id) WITH NO_INFOMSGS, ALL_ERRORMSGS" -Timeout 7200 | Out-Null }}
 }
 function InstallNode($n){
     $i=Inventory $n
@@ -295,14 +295,21 @@ function InstallNode($n){
     Validate $n; Audit 'NODE_VALIDATED' $n.id
 }
 function Invoke-SQLGuard {
-    [CmdletBinding()]param([string]$Config,[switch]$Live,[string]$Approval)
-    $script:c=Get-Content -LiteralPath $Config -Raw | ConvertFrom-Json
+    [CmdletBinding()]param([string]$Config,[switch]$Live,[string]$Approval,[ValidateSet("Diagnostics","Backup","Validate","Patch")][string]$Mode="Diagnostics")
+    if ($Live) {
+    if ($Mode -notin @('Diagnostics','Patch')) {
+        throw 'Live cannot be combined with this mode'
+    }
+    $Mode = 'Patch'
+}
+$Live = ($Mode -eq 'Patch')
+$script:c=Get-Content -LiteralPath $Config -Raw | ConvertFrom-Json
     $script:mutated=$false; $script:preflightBlocked=$false
     $root=Join-Path $PSScriptRoot 'runs'; New-Item -ItemType Directory -Path $root -Force | Out-Null
     $lock=[IO.File]::Open((Join-Path $root 'agent.lock'),'OpenOrCreate','ReadWrite','None')
     try {
         $script:run=Join-Path $root ([guid]::NewGuid().ToString());New-Item -ItemType Directory $script:run | Out-Null
-        Audit 'DISCOVERY' @{live=[bool]$Live;target=$script:c.targetBuild}
+        Audit 'DISCOVERY' @{live=[bool]$Live;mode=$Mode;target=$script:c.targetBuild}
         Import-Module SqlServer -MinimumVersion 22.0
         $nodes=@($script:c.nodes)
         if($script:c.topology -notin @('standalone','ag')){throw 'FCI and other topologies require manual runbook'}
@@ -320,6 +327,91 @@ function Invoke-SQLGuard {
             if($primary.Count -ne 1){throw 'Cannot establish unique primary'}
             $primary=$primary[0];$secondary=@($nodes | Where-Object id -ne $primary.id)[0];AGHealth $primary
         }
+        if ($Mode -eq 'Backup') {
+            if ($script:c.topology -ne 'standalone') {
+                throw 'Independent backup currently supports standalone only'
+            }
+
+            if ($Approval -cne 'BACKUP') {
+                throw 'Explicit BACKUP approval required'
+            }
+
+            if ($script:preflightBlocked) {
+                throw 'Backup blocked by preflight warnings'
+            }
+
+            Audit 'BACKUP_STARTED' 'Starting database backups'
+
+            foreach ($n in $nodes) {
+                Backup $n
+            }
+
+            Audit 'BACKUP_COMPLETE' 'All selected backups verified'
+            return
+        }
+
+        if ($Mode -eq 'Validate') {
+            Audit 'VALIDATION_STARTED' 'Checking database health'
+
+            foreach ($n in $nodes) {
+                $i = Inventory $n
+
+                $bad = @(Query $n "
+                    SELECT name FROM sys.databases
+                    WHERE state_desc <> 'ONLINE'
+                    AND database_id <> 2
+                ")
+
+                if ($bad.Count -gt 0) {
+                    throw 'Non-online databases detected'
+                }
+
+                Query $n 'SELECT 1 AS smoke' | Out-Null
+
+                if ($script:c.checkDb) {
+                    $dbs = @(Query $n "
+                        SELECT name FROM sys.databases
+                        WHERE database_id <> 2
+                        AND source_database_id IS NULL
+                        AND (replica_id IS NULL
+                        OR sys.fn_hadr_is_primary_replica(name)=1)
+                    ")
+
+                    foreach ($db in $dbs) {
+                        $id = Ident $db.name
+
+                        Audit 'CHECKDB_STARTED' @{
+                            node = $n.id
+                            database = [string]$db.name
+                        }
+
+                        Query $n "DBCC CHECKDB ($id) WITH NO_INFOMSGS, ALL_ERRORMSGS" -Timeout 7200 | Out-Null
+
+                        Audit 'CHECKDB_PASSED' @{
+                            node = $n.id
+                            database = [string]$db.name
+                        }
+                    }
+                }
+
+                Audit 'HEALTH_VALIDATED' @{
+                    node = $n.id
+                    build = [string]$i.build
+                    targetMatches = (
+                        [version]$i.build -eq
+                        [version]$script:c.targetBuild
+                    )
+                }
+            }
+
+            Audit 'VALIDATION_COMPLETE' @{
+                patchReadinessBlocked = $script:preflightBlocked
+                integrityChecksEnabled = $script:c.checkDb
+            }
+
+            return
+        }
+
         if(!$Live){if($script:preflightBlocked){Audit 'DRY_RUN_BLOCKED' 'Diagnostics completed; live patching unsafe'}else{Audit 'DRY_RUN_COMPLETE' 'No database or installer changes'};return}
         if($Approval -cne "PATCH $($script:c.targetBuild)"){throw 'Explicit approval required'}
         if([DateTime]::UtcNow -ge [DateTime]::Parse($script:c.windowEndUtc).ToUniversalTime()){throw 'Maintenance window expired'}
@@ -337,6 +429,7 @@ function Invoke-SQLGuard {
     }catch{if($script:mutated){Audit 'RECOVERY_REQUIRED' $_.Exception.Message}else{Audit 'ABORTED' $_.Exception.Message};throw}finally{$lock.Dispose()}
 }
 Export-ModuleMember -Function Invoke-SQLGuard
+
 
 
 
