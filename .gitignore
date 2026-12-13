@@ -1,0 +1,31 @@
+# Runtime data
+runs/
+*.lock
+*.log
+
+# Local dependencies
+Modules/
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# Temporary backups
+*.bak
+
+# Database backups and installers
+*.bak
+*.trn
+*.exe
+*.msi
+
+# Local configuration and secrets
+.env
+.env.*
+config.json
+
+# IDE and OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
